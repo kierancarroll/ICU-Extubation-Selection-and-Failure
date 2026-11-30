@@ -78,6 +78,15 @@ df["anion_gap_last"] = col("anion_gap_last").fillna(col("sodium_last") - (col("c
 # low albumin (common in the ICU) lowers the anion gap and can hide an acidosis, this corrects for it
 df["anion_gap_corr_last"] = col("anion_gap_last") + 0.25 * (40 - col("albumin_last"))
 
+# S/F ratio: SpO2 (%) / FiO2 (fraction). Oxygenation like P/F, but without a blood gas, so available much more often
+# (Rice 2007: S/F 235 corresponds to roughly P/F 200; less informative when SpO2 > 97%, the flat part of the oxygen curve)
+df["sf_ratio_last"] = col("spo2_last") / col("fio2_set_last")
+
+# tidal volume per kg PREDICTED body weight (ARDSNet formula from height and sex; actual weight overestimates lung size)
+# is_male is 1.0/0.0 here (converted above), so (1 - is_male) is 1 for women: 50 - 4.5 = 45.5 kg base for women
+pbw = 50 - 4.5 * (1 - col("is_male")) + 0.91 * (col("height_cm") - 152.4)
+df["vt_per_pbw_mean_6h"] = col("vt_exp_mean_6h") / pbw   # mL/kg, ~6-8 is the usual target on the ventilator
+
 # GCS eye + motor (verbal is not realiably assessable while intubated)
 # sum the two column values per row, only if both present (else NaN), otherwise missing interpreted as 0 which articifially lowers scores
 df["gcs_em_last"] = pd.concat([col("gcs_eye_last"), col("gcs_motor_last")], axis=1).sum(axis=1, min_count=2)

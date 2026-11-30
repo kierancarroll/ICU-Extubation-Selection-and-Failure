@@ -7,8 +7,12 @@ figures/
 
 *.parquet
 *.csv
+*.json
 Extubation_group5_projectplan.pdf
 
 __pycache__/
 venv/
 .DS_Store
+
+**/nested_cv*/
+**/figures*/

@@ -1,22 +1,21 @@
 """
 Performance + interpretability figures for the nested-CV XGBoost failure model.
 
-Run after nested_cv_xgb.py (same folder). It re-fits the 15 outer models from
-nested_cv/best_params.csv (fast: no tuning), checks they reproduce the saved predictions,
-and writes presentation-ready figures to figures/:
-
+Run after nested_cv_xgb.py. It re-fits the 15 outer models from nested_cv/best_params.csv (fast since no tuning),  
+checks they reproduce the saved predictions,
+and makes the following figures:
   fig1_performance.png    ROC, precision-recall and calibration (out-of-fold, all patients)
   fig2_shap_importance.png  mean |SHAP| per clinical variable, one dot per repeat (stability)
   fig3_shap_beeswarm.png  top 15 individual features: SHAP per patient, coloured by feature value
   fig4_dependence_ale.png SHAP dependence + ALE curves for guideline variables, with literature thresholds
   fig5_permutation.png    permutation importance per clinical variable on held-out folds (AUROC drop)
-  fig6_waterfall.png      two example patients: what drove their prediction
-and the numbers behind them as figures/interp_*.csv.
-
-Run: python interpret_failure_model.py     (takes a few minutes)
+  fig6_waterfall.png      two example patients: what drove their prediction and the numbers behind them as figures/interp_*.csv.
 """
 import os
 import re
+import sys
+from pathlib import Path
+import argparse
 
 import matplotlib
 matplotlib.use("Agg")
@@ -30,7 +29,17 @@ from sklearn.calibration import calibration_curve
 from sklearn.metrics import average_precision_score, precision_recall_curve, roc_auc_score, roc_curve
 
 SEED = 42
-OUT_DIR, FIG_DIR = "nested_cv", "figures"
+ap = argparse.ArgumentParser()
+ap.add_argument("--features", choices=["list", "all"], default="list",
+                help="which nested_cv_xgb.py run to interpret (same --features as there)")
+args = ap.parse_args()
+
+HERE = Path(__file__).resolve().parent     # xgb_failure_prediction/
+DATA = HERE.parent / "data"                # repo/data (made by data_prep/)
+OUT_DIR, FIG_DIR = HERE / f"nested_cv_{args.features}", HERE / f"figures_{args.features}"
+sys.path.insert(0, str(HERE.parent / "data_preparation"))   # folder with feature_list.py, so Python can find it
+from feature_list import select_columns    #import after the path is set
+
 ID_COLS = ["person_id", "visit_occurrence_id", "episode_id", "intubation_dt", "extubation_dt",
            "feature_cutoff_dt", "split", "fold", "failure"]
 HP_NAMES = ["learning_rate", "max_depth", "min_child_weight", "subsample", "colsample_bytree",
@@ -54,7 +63,7 @@ GUIDE = {
     "gcs_em_last":      ("GCS eye + motor", [], "no E+M threshold: guidelines use total GCS"),
 }
 
-# ---------------------------------------------------------------- chart style (light, for slides)
+# chart style (light for slides)
 TEXT, TEXT2, MUTED, GRID = "#0b0b0b", "#52514e", "#8f8e8a", "#e6e5e1"
 BLUE, ORANGE, RED, POINT = "#2a78d6", "#eb6834", "#e34948", "#b3b2ad"
 SEQ = LinearSegmentedColormap.from_list("seq_blue", ["#cde2fb", "#86b6ef", "#2a78d6", "#184f95", "#0d366b"])
@@ -88,15 +97,17 @@ def boot_ci(metric, y_true, p, n=1000):
     return np.percentile(vals, [2.5, 97.5])
 
 
-# ---------------------------------------------------------------- data (built exactly as in nested_cv_xgb.py)
-df = pd.read_parquet("failure_features.parquet").drop(columns=["died_without_reintubation"], errors="ignore")
-folds = pd.read_csv("nested_folds.csv")
+# data (built exactly as in nested_cv_xgb.py)
+df = pd.read_parquet(DATA / "failure_features.parquet").drop(columns=["died_without_reintubation"], errors="ignore")
+folds = pd.read_csv(DATA / "nested_folds.csv")
 outer_cols = sorted(c for c in folds.columns if c.startswith("outer_r"))
 df = (df.merge(folds, on="person_id", how="left", validate="one_to_one")
         .sort_values("person_id").reset_index(drop=True))
 y = df["failure"].astype(int)
 X = df.drop(columns=[c for c in ID_COLS + outer_cols if c in df.columns])
 X = X.apply(lambda s: s if pd.api.types.is_numeric_dtype(s) else s.astype("category"))
+if args.features == "list":                # same columns as in nested_cv_xgb.py --features list
+    X = X[select_columns(X.columns)[0]]
 feat_cols = list(X.columns)
 group_of = {c: re.sub(SUFFIX, "", c) for c in feat_cols}
 members = {g: [c for c in feat_cols if group_of[c] == g] for g in sorted(set(group_of.values()))}
@@ -112,7 +123,7 @@ def grouped(sh):
     return sh[feat_cols].T.groupby(group_of).sum().T
 
 
-# ---------------------------------------------------------------- re-fit the 15 outer models
+# re-fit the 15 outer models
 print("Re-fitting the outer models from best_params.csv ...")
 models, max_diff = [], 0.0
 for row in params.itertuples(index=False):
@@ -129,7 +140,7 @@ for row in params.itertuples(index=False):
 print(f"  {len(models)} models; largest difference with the saved predictions: {max_diff:.1e}"
       + ("" if max_diff < 1e-4 else "  (small numerical differences: the figures still describe the same procedure)"))
 
-# ---------------------------------------------------------------- fig 1: performance
+# fig 1: performance
 print("Figure 1: performance")
 yt, pm = oof["y"].to_numpy(), oof["p_mean"].to_numpy()
 auc, ap = roc_auc_score(yt, pm), average_precision_score(yt, pm)
@@ -162,7 +173,7 @@ fig.suptitle(f"Out-of-fold performance, {len(yt)} extubations ({yt.sum()} failur
              "averaged over 3 repeats of 5-fold nested CV", fontsize=11, color=TEXT2, y=1.02)
 save(fig, "fig1_performance.png")
 
-# ---------------------------------------------------------------- fig 2: grouped SHAP importance per repeat
+# fig 2: grouped SHAP importance per repeat
 print("Figure 2: SHAP importance per clinical variable")
 imp = pd.DataFrame({f"repeat_{r}": grouped(g).abs().mean() for r, g in shap_all.groupby("repeat")})
 imp["mean"] = imp.mean(axis=1)
@@ -184,7 +195,7 @@ ax.text(0, -0.16, "(n) = number of features summed into the variable (last, mean
         transform=ax.transAxes, fontsize=8.5, color=TEXT2)
 save(fig, "fig2_shap_importance.png")
 
-# ---------------------------------------------------------------- fig 3: beeswarm of the top 15 individual features
+# fig 3: beeswarm of the top 15 individual features
 print("Figure 3: SHAP beeswarm")
 r0 = shap_all["repeat"].min()
 s0 = shap_all[shap_all["repeat"] == r0].set_index("person_id")
@@ -216,7 +227,7 @@ cb.outline.set_visible(False)
 save(fig, "fig3_shap_beeswarm.png")
 
 
-# ---------------------------------------------------------------- fig 4: SHAP dependence + ALE for guideline variables
+# fig 4: SHAP dependence + ALE for guideline variables
 def ale(model, Xte, f, edges):
     """Accumulated local effect of feature f (log-odds) on the bin edges, from the held-out patients."""
     Xo = Xte[Xte[f].notna()]
@@ -279,7 +290,7 @@ fig.tight_layout()
 save(fig, "fig4_dependence_ale.png")
 pd.DataFrame(ale_rows).to_csv(f"{FIG_DIR}/interp_ale.csv", index=False)
 
-# ---------------------------------------------------------------- fig 5: grouped permutation importance (held-out)
+# fig 5: grouped permutation importance (held-out)
 print("Figure 5: permutation importance (a few minutes)")
 rows = []
 for r, k, m, te in models:
@@ -313,7 +324,7 @@ common = imp.index.intersection(perm_sum.index)
 rho = spearmanr(imp.loc[common, "mean"], perm_sum.loc[common, "mean"])[0]
 
 
-# ---------------------------------------------------------------- fig 6: two example patients (waterfall)
+# fig 6: two example patients (waterfall)
 def waterfall(ax, pid, name):
     contrib = grouped(s0.loc[[pid]]).iloc[0]
     order_ = contrib.abs().sort_values(ascending=False).index
@@ -359,7 +370,7 @@ fig.tight_layout()
 save(fig, "fig6_waterfall.png")
 pd.DataFrame(ex).to_csv(f"{FIG_DIR}/interp_examples.csv", index=False)
 
-# ---------------------------------------------------------------- summary
+# summary
 print(f"\nAUROC {auc:.3f} ({auc_ci[0]:.3f}-{auc_ci[1]:.3f}) | AUPRC {ap:.3f} ({ap_ci[0]:.3f}-{ap_ci[1]:.3f})")
 print(f"Agreement between SHAP and permutation importance rankings (Spearman): {rho:.2f}")
 print("Top 10 by permutation importance (AUROC drop):")

@@ -6,19 +6,25 @@ Outer loop : 3 repeats x 5 folds over ALL patients (nested_folds.csv, from make_
 Inner loop : Optuna tuning with 5-fold CV inside the outer training part only
 Per outer fold: final model -> predictions + exact TreeSHAP values for the held-out patients
 
-Outputs (folder nested_cv/):
+Feature sets (--features):
+  list  the shared list in feature_list.py (repo root), the same variables as ExpertRuleFit (default)
+  all   every column of failure_features.parquet, including slopes
+Outputs (folder nested_cv_list/ or nested_cv_all/):
   fold_r{r}_k{k}.parquet   per outer fold: person_id, y, p, SHAP value per feature
   params_r{r}_k{k}.csv     chosen hyperparameters + inner CV score per outer fold
   oof_predictions.csv      person_id, y, p_r0, p_r1, p_r2, p_mean
   shap_values.parquet      all SHAP values (one row per patient per repeat)
 The run is RESUMABLE: outer folds that are already saved are skipped.
 
-Run : python nested_cv_xgb.py
-      First try N_TRIALS = 5 to check that everything runs, then delete nested_cv/ and use 40.
+Run : python nested_cv_xgb.py --features list
+      python nested_cv_xgb.py --features all
+      First try N_TRIALS = 5 to check that everything runs, then delete the output folder and use 40.
 """
+import argparse
 import glob
 import os
 import re
+import sys
 
 import numpy as np
 import optuna
@@ -33,9 +39,18 @@ SEED = 42
 N_TRIALS = 50  # Optuna trials per outer fold (15 outer folds in total)
 N_INNER = 5    # inner CV folds for tuning
 
+ap = argparse.ArgumentParser()
+ap.add_argument("--features", choices=["list", "all"], default="list",
+                help="list = shared feature_list.py (main comparison), all = every column incl. slopes")
+args = ap.parse_args()
+
 HERE = Path(__file__).resolve().parent     # xgb_failure_prediction/
 DATA = HERE.parent / "data"                # repo/data (made by data_prep/)
-OUT_DIR = HERE / "nested_cv"               # results: patient-level, never commit
+OUT_DIR = HERE / f"nested_cv_{args.features}"   # one results folder per feature set: patient-level so never commit
+sys.path.insert(0, str(HERE.parent / "data_preparation")) #folder with feature_list.py, so Python can find it
+from feature_list import select_columns    #import after the path is set
+
+
 ID_COLS = ["person_id", "visit_occurrence_id", "episode_id", "intubation_dt", "extubation_dt",
            "feature_cutoff_dt", "split", "fold", "failure"]
 optuna.logging.set_verbosity(optuna.logging.WARNING)   # one line per outer fold instead of per trial
@@ -58,6 +73,13 @@ y = df["failure"].astype(int) # define reintubation failure as int to be real la
 X = df.drop(columns=[c for c in ID_COLS + outer_cols if c in df.columns]) # drop all identifier and failure columns
 # convert text columns (e.g. vent_mode_last) into pandas categories dtype, which XGBoost handles natively
 X = X.apply(lambda s: s if pd.api.types.is_numeric_dtype(s) else s.astype("category")) #.apply(function) on table calls the function on each column automatically
+
+if args.features == "list":  # keep only the shared variables (same as ExpertRuleFit)
+    keep, missing = select_columns(X.columns)
+    if missing:
+        print(f"WARNING: no column found for {missing}")
+    X = X[keep]
+print(f"feature set '{args.features}': {X.shape[1]} columns, {len(X)} patients")
 
 #fixed settings for each trial. 
 # objective specifies that its solving a binary problem predicted as a probability. Each next tree adds a number to the log-odds
