@@ -217,8 +217,14 @@ print(f"no-skill: AUPRC {yt.mean():.3f}, Brier {yt.mean() * (1 - yt.mean()):.3f}
 
 # first look at SHAP + its stability
 feat_cols = list(X.columns) #list all the feature column names (same name if shap values table)
-imp = shap_all.groupby("repeat")[feat_cols].apply(lambda s: s.abs().mean())  # get mean abs(SHAP) per feature per repeat
-#note that .apply(fcn) after .groupby is independently applied to each group, where then s is each groups table and .mean takes mean by default down columns (axis = 0)
+
+# group the 5 summaries of one variable (pco2_last, pco2_mean_6h etc.) into one clinical variable to get overal importance (shap val) of each feature
+var = {c: re.sub(r"_(last|mean_6h|min_24h|max_24h|slope_24h)$", "", c) for c in feat_cols} # remove suffixes
+#select only the shap values (have feature names), transpose to get features as rows for groupby, then groupby looking up each row label into its group (clinical variable), 
+# then sum those rows per group (SHAP values are additive) and transpose back to get patients as rows
+per_patient_group = shap_all[feat_cols].T.groupby(var).sum().T.abs()
+per_patient_group["repeat"] = shap_all["repeat"].to_numpy()
+imp = per_patient_group.groupby("repeat").mean()  # get mean abs(SHAP) per feature per repeat
 
 reps = list(imp.index) #list of the row labels (just the repeat numbers)
 #compute spearman rho values (monotome, not necesarrily linear relationship) between each pair of not equal repeats:
@@ -228,11 +234,6 @@ print(f"SHAP stability across repeats: Spearman rank correlation of feature impo
       f"{', '.join(f'{v:.2f}' for v in rhos)}; features in the top 10 of every repeat: "
       f"{len(set.intersection(*top10))}/10") #which features' shap values are in top 10 in each repeat
 
-# group the 5 summaries of one variable (pco2_last, pco2_mean_6h etc.) into one clinical variable to get overal importance (shap val) of each feature
-var = {c: re.sub(r"_(last|mean_6h|min_24h|max_24h|slope_24h)$", "", c) for c in feat_cols} # remove suffixes
-#select only the shap values (have feature names), transpose to get features as rows for groupby, then groupby looking up each row label into its group (clinical variable), 
-# then sum those rows per group (SHAP values are additive) and transpose back to get patients as rows
-per_patient_group = shap_all[feat_cols].T.groupby(var).sum().T   
-grouped = per_patient_group.abs().mean().sort_values(ascending=False) # take mean of each absolute shap value across patients, and sort descending to find most important ones.
+grouped = imp.mean().sort_values(ascending=False) # take mean of each absolute shap value across patients, and sort descending to find most important ones.
 print("Top 15 clinical variables by mean |SHAP| (log-odds) across pateints, all summaries of a variable combined:")
 print(grouped.head(15).round(3).to_string()) # show 15 most important features, .to_string() prints it nicely
