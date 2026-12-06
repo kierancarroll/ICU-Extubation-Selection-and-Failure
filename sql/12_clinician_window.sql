@@ -59,13 +59,15 @@ JOIN `project-71f189c0-e73d-403e-989.extubation.clinician_hourly_sum` h
  AND h.hour_idx <  a.pred_hour
 GROUP BY a.episode_id, a.pred_dt, a.pred_hour, h.feature;
 
--- ---------------------------------------------------------------------
--- Checks (run separately)
--- ---------------------------------------------------------------------
+
 -- SELECT COUNT(*) AS n_rows,
 --        COUNT(DISTINCT CONCAT(episode_id, CAST(pred_dt AS STRING))) AS n_prediction_times,
 --        COUNT(DISTINCT feature) AS n_features
 -- FROM `project-71f189c0-e73d-403e-989.extubation.clinician_feat_num`;
---
+-- --> Row	n_rows	  n_prediction_times	n_features
+--        1	22377628	763216	            36
+
 -- SELECT COUNT(*) AS n_rows, ROUND(AVG(sum_24h)) AS mean_urine_24h_ml
 -- FROM `project-71f189c0-e73d-403e-989.extubation.clinician_feat_sum`;
+-- --> Row	n_rows	mean_urine_24h_ml
+--        1	752614	2233.0

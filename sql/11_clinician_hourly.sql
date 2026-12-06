@@ -208,19 +208,22 @@ GROUP BY episode_id, feature, hour_idx;
 -- ---------------------------------------------------------------------
 -- Checks (run separately)
 -- ---------------------------------------------------------------------
--- expect ~5,074 episodes and 36 numeric variables (28 old + 8 labs):
 
 -- SELECT COUNT(*) AS n_rows, COUNT(DISTINCT episode_id) AS n_episodes,
 --        COUNT(DISTINCT feature) AS n_features, MAX(hour_idx) AS max_hour
 -- FROM `project-71f189c0-e73d-403e-989.extubation.clinician_hourly_num`
--- --> TBD	
+-- --> Row	n_rows	  n_episodes	n_features	max_hour
+--      1	  13996763	5074	      36	        2178		
 
-
--- expect urine_output; vent_mode, sputum, cough_reflex, secretion_amount:
 
 -- SELECT 'sum' AS tbl, feature, COUNT(DISTINCT episode_id) AS n_episodes
 -- FROM `project-71f189c0-e73d-403e-989.extubation.clinician_hourly_sum` GROUP BY feature
 -- UNION ALL
 -- SELECT 'cat', feature, COUNT(DISTINCT episode_id)
 -- FROM `project-71f189c0-e73d-403e-989.extubation.clinician_hourly_cat` GROUP BY feature
--- --> TBD
+-- --> Row	tbl	feature	n_episodes
+--      1	  cat	cough_reflex	4720
+--      2	  cat	sputum	4238
+--      3	  cat	secretion_amount	4748
+--      4	  cat	vent_mode	5069
+--      5	  sum	urine_output	5061	
