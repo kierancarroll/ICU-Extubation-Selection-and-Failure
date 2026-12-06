@@ -1,21 +1,25 @@
 """
 Performance + interpretability figures for the nested-CV XGBoost failure model.
 
-Run after nested_cv_xgb.py. It re-fits the 15 outer models from nested_cv/best_params.csv (fast since no tuning),  
-checks they reproduce the saved predictions,
-and makes the following figures:
-  fig1_performance.png    ROC, precision-recall and calibration (out-of-fold, all patients)
+Run after nested_cv_xgb.py (same folder, same --features). It re-fits the 15 outer models from
+nested_cv_<features>/best_params.csv (fast: no tuning), checks they reproduce the saved predictions,
+and writes presentation-ready figures to figures_list/ (or figures_all/)
+
+  fig1_performance.png    ROC, precision-recall and smoothed calibration curves (one line per repeat)
+  interp_performance.csv  AUROC, AUPRC, Brier, calibration intercept + slope: mean over repeats + 95% CI
   fig2_shap_importance.png  mean |SHAP| per clinical variable, one dot per repeat (stability)
   fig3_shap_beeswarm.png  top 15 individual features: SHAP per patient, coloured by feature value
   fig4_dependence_ale.png SHAP dependence + ALE curves for guideline variables, with literature thresholds
   fig5_permutation.png    permutation importance per clinical variable on held-out folds (AUROC drop)
   fig6_waterfall.png      two example patients: what drove their prediction and the numbers behind them as figures/interp_*.csv.
+
+Run: python interpret_failure_model.py --features list (or all)
 """
+import argparse
 import os
+from pathlib import Path
 import re
 import sys
-from pathlib import Path
-import argparse
 
 import matplotlib
 matplotlib.use("Agg")
@@ -25,8 +29,9 @@ import pandas as pd
 import xgboost as xgb
 from matplotlib.colors import LinearSegmentedColormap
 from scipy.stats import spearmanr
-from sklearn.calibration import calibration_curve
-from sklearn.metrics import average_precision_score, precision_recall_curve, roc_auc_score, roc_curve
+from sklearn.metrics import (average_precision_score, brier_score_loss, precision_recall_curve, roc_auc_score, roc_curve)
+from statsmodels.api import GLM, add_constant, families
+from statsmodels.nonparametric.smoothers_lowess import lowess
 
 SEED = 42
 ap = argparse.ArgumentParser()
@@ -37,33 +42,32 @@ args = ap.parse_args()
 HERE = Path(__file__).resolve().parent     # xgb_failure_prediction/
 DATA = HERE.parent / "data"                # repo/data (made by data_prep/)
 OUT_DIR, FIG_DIR = HERE / f"nested_cv_{args.features}", HERE / f"figures_{args.features}"
-sys.path.insert(0, str(HERE.parent / "data_preparation"))   # folder with feature_list.py, so Python can find it
-from feature_list import select_columns    #import after the path is set
-
+sys.path.insert(0, str(HERE.parent / "data_prep"))   # folder with feature_list.py, so Python can find it
+from feature_list import select_columns    # noqa: E402  (import after the path is set)
 ID_COLS = ["person_id", "visit_occurrence_id", "episode_id", "intubation_dt", "extubation_dt",
            "feature_cutoff_dt", "split", "fold", "failure"]
 HP_NAMES = ["learning_rate", "max_depth", "min_child_weight", "subsample", "colsample_bytree",
             "reg_lambda", "reg_alpha"]
 FIXED = {"objective": "binary:logistic", "eval_metric": "logloss", "tree_method": "hist"}
-SUFFIX = r"_(last|mean_6h|min_24h|max_24h|slope_24h)$"
+SUFFIX = r"_(last|mean_6h|min_24h|max_24h|slope_24h|n_24h)$"
 N_ALE_BINS, N_PERM = 10, 3
 
-# guideline variables for the dependence / ALE figure: feature -> (axis label, thresholds, note)
+# guideline variables for the dependence / ALE figure
 # Sources: MacIntyre et al., Chest 2001 (ACCP/AARC/ACCCM weaning guideline: Recommendation 2 and Table 3);
 #          Boles et al., Eur Respir J 2007 (international weaning consensus: readiness and SBT-failure criteria);
 #          Yang & Tobin, N Engl J Med 1991 (RSBI); Mokhlesi et al., Respir Care 2007 (PaCO2 >= 44 mmHg).
 GUIDE = {
-    "peep_set_last":    ("PEEP set (cmH2O)", [8], "readiness: PEEP ≤ 5-8 (MacIntyre 2001)"),
+    "peep_set_last":    ("PEEP set (cmH2O)", [8], "readiness: PEEP ≤ 8 (Boles 2007; MacIntyre 2001: 5–8)"),
     "fio2_set_last":    ("FiO2 set (fraction)", [0.4, 0.5], "readiness: FiO2 ≤ 0.4–0.5 (MacIntyre 2001)"),
     "pf_ratio_last":    ("P/F ratio (mmHg)", [150, 200], "readiness: P/F ≥ 150–200 (MacIntyre 2001)"),
-    "rsbi_mean_6h":     ("RSBI, mean last 6 h", [105], "readiness: RSBI < 105 (Boles 2007)"),
+    "rsbi_mean_6h":     ("RSBI, mean last 6 h", [105], "readiness: RSBI < 105 (Yang & Tobin 1991)"),
     "pco2_last":        ("pCO2 (mmHg)", [44], "risk: PaCO2 ≥ 44 (Mokhlesi 2007)"),
-    "heart_rate_last":  ("Heart rate (/min)", [140], "readiness: HR ≤ 140  (Boles 2007)"),
+    "heart_rate_last":  ("Heart rate (/min)", [140], "readiness: HR ≤ 140; SBT failure: > 140 (Boles 2007)"),
     "temperature_last": ("Temperature (°C)", [38], "trial entry: T ≤ 38 °C (MacIntyre 2001)"),
     "gcs_em_last":      ("GCS eye + motor", [], "no E+M threshold: guidelines use total GCS"),
 }
 
-# chart style (light for slides)
+# chart style
 TEXT, TEXT2, MUTED, GRID = "#0b0b0b", "#52514e", "#8f8e8a", "#e6e5e1"
 BLUE, ORANGE, RED, POINT = "#2a78d6", "#eb6834", "#e34948", "#b3b2ad"
 SEQ = LinearSegmentedColormap.from_list("seq_blue", ["#cde2fb", "#86b6ef", "#2a78d6", "#184f95", "#0d366b"])
@@ -87,17 +91,41 @@ def dm(X, y=None):
     return xgb.DMatrix(X, label=y, enable_categorical=True)
 
 
-def boot_ci(metric, y_true, p, n=1000):
+def logit(p):
+    p = np.clip(p, 1e-6, 1 - 1e-6)                 # avoid log(0)
+    return np.log(p / (1 - p))
+
+
+def cal_intercept(y_true, p):
+    """See if risk on average too high or too low: see if need to on average add or subtract some term a from predicted log odds to make expected
+    failure rate equal to observed failure rate.
+    P(y=1) = a + 1 * logit(p). Ideally 0, > 0 = risks too low on average,  < 0 = risks too high on average."""
+    return GLM(y_true, np.ones(len(p)), family=families.Binomial(), offset=logit(p)).fit().params[0]
+
+
+def cal_slope(y_true, p):
+    """
+    Checks if predicted differences between patients are of the right size. b represents how much of the predicted difference is real.
+    b is ratio of difference in log odds between patients (real/predicted).
+    P(y=1) = a + b * logit(p). Ideally 1,  < 1 = too extreme, > 1 = too modest. b is the slope of the line in log odds scale
+    whose risks fit the observed 0/1 outcomes best. Intuitively, it's the same as the best line through the observed failure rates of 
+    groups of patients with similar predictions, with larger groups counting more. """
+    return GLM(y_true, add_constant(logit(p)), family=families.Binomial()).fit().params[1]
+
+
+def boot_ci(metric, y_true, P, n=2000):
+    """Mean over repeats of the metric (P: patients x repeats) + 95% CI"""
     rng = np.random.default_rng(SEED)
     vals = []
     for _ in range(n):
         i = rng.integers(0, len(y_true), len(y_true))
         if y_true[i].min() != y_true[i].max():
-            vals.append(metric(y_true[i], p[i]))
-    return np.percentile(vals, [2.5, 97.5])
+            vals.append(np.mean([metric(y_true[i], P[i, j]) for j in range(P.shape[1])]))
+    point = np.mean([metric(y_true, P[:, j]) for j in range(P.shape[1])])
+    return point, *np.percentile(vals, [2.5, 97.5])
 
 
-# data (built exactly as in nested_cv_xgb.py)
+#  data (built exactly as in nested_cv_xgb.py)
 df = pd.read_parquet(DATA / "failure_features.parquet").drop(columns=["died_without_reintubation"], errors="ignore")
 folds = pd.read_csv(DATA / "nested_folds.csv")
 outer_cols = sorted(c for c in folds.columns if c.startswith("outer_r"))
@@ -123,7 +151,7 @@ def grouped(sh):
     return sh[feat_cols].T.groupby(group_of).sum().T
 
 
-# re-fit the 15 outer models
+#  re-fit the 15 outer models
 print("Re-fitting the outer models from best_params.csv ...")
 models, max_diff = [], 0.0
 for row in params.itertuples(index=False):
@@ -140,40 +168,62 @@ for row in params.itertuples(index=False):
 print(f"  {len(models)} models; largest difference with the saved predictions: {max_diff:.1e}"
       + ("" if max_diff < 1e-4 else "  (small numerical differences: the figures still describe the same procedure)"))
 
-# fig 1: performance
-print("Figure 1: performance")
-yt, pm = oof["y"].to_numpy(), oof["p_mean"].to_numpy()
-auc, ap = roc_auc_score(yt, pm), average_precision_score(yt, pm)
-auc_ci, ap_ci = boot_ci(roc_auc_score, yt, pm), boot_ci(average_precision_score, yt, pm)
-fig, axes = plt.subplots(1, 3, figsize=(14, 4.4))
+#  fig 1: performance
+print("Figure 1: performance (bootstrap CIs: a few minutes)")
+p_cols = sorted(c for c in oof.columns if re.fullmatch(r"p_r\d+", c))
+yt, P = oof["y"].to_numpy(), oof[p_cols].to_numpy()        # P: patients x repeats (not p_mean)
+METRICS = {"AUROC": roc_auc_score, "AUPRC": average_precision_score, "Brier": brier_score_loss,
+           "calibration intercept": cal_intercept, "calibration slope": cal_slope}
+perf = pd.DataFrame([dict(zip(["metric", "mean", "ci_low", "ci_high"], (name, *boot_ci(f, yt, P))))
+                     for name, f in METRICS.items()]).set_index("metric")
+perf.to_csv(f"{FIG_DIR}/interp_performance.csv")
 
-fpr, tpr, _ = roc_curve(yt, pm)
+
+def fmt(name, d=3):                                # e.g. "0.612 (0.585 to 0.640)"
+    m, lo, hi = perf.loc[name]
+    return f"{m:.{d}f} ({lo:.{d}f} to {hi:.{d}f})"   # "to": an en dash is confusing with negative bounds
+
+
+fig, axes = plt.subplots(1, 3, figsize=(14, 4.4))
 ax = axes[0]
 ax.plot([0, 1], [0, 1], ls="--", lw=1, color=MUTED, label="chance (0.5)")
-ax.plot(fpr, tpr, lw=2, color=BLUE, label=f"XGBoost {auc:.3f} ({auc_ci[0]:.3f}–{auc_ci[1]:.3f})")
+for j in range(P.shape[1]):                        # one curve per repeat
+    fpr, tpr, _ = roc_curve(yt, P[:, j])
+    ax.plot(fpr, tpr, lw=1.5, color=BLUE, alpha=0.7, label=f"XGBoost {fmt('AUROC')}" if j == 0 else None)
 ax.set(title="ROC curve", xlabel="1 − specificity", ylabel="sensitivity", xlim=(0, 1), ylim=(0, 1))
 ax.legend(loc="lower right", fontsize=9)
 
-prec, rec, _ = precision_recall_curve(yt, pm)
 ax = axes[1]
 ax.axhline(yt.mean(), ls="--", lw=1, color=MUTED, label=f"no skill ({yt.mean():.3f})")
-ax.plot(rec, prec, lw=2, color=BLUE, label=f"XGBoost {ap:.3f} ({ap_ci[0]:.3f}–{ap_ci[1]:.3f})")
+for j in range(P.shape[1]):
+    prec, rec, _ = precision_recall_curve(yt, P[:, j])
+    ax.plot(rec, prec, lw=1.5, color=BLUE, alpha=0.7, label=f"XGBoost {fmt('AUPRC')}" if j == 0 else None)
 ax.set(title="Precision-recall curve", xlabel="recall (sensitivity)", ylabel="precision (PPV)",
        xlim=(0, 1), ylim=(0, 1))
 ax.legend(loc="upper right", fontsize=9)
 
-frac, mean_p = calibration_curve(yt, pm, n_bins=10, strategy="quantile")
-top = max(frac.max(), mean_p.max()) * 1.15
+# smoothed calibration curve: LOWESS of the outcome (0/1) on the predicted risk = local observed failure rate.
+# it=0: no robustness iterations, which would treat the failures as outliers and pull the curve down
 ax = axes[2]
+curves = [lowess(yt, P[:, j], frac=0.75, it=0) for j in range(P.shape[1])]   # sorted (predicted, observed)
+top = min(1.0, 1.1 * max(np.quantile(P, 0.995), max(c[:, 1].max() for c in curves)))
 ax.plot([0, top], [0, top], ls="--", lw=1, color=MUTED, label="perfect calibration")
-ax.plot(mean_p, frac, lw=2, marker="o", ms=6, color=BLUE, label="XGBoost (deciles of risk)")
+for j, c in enumerate(curves):
+    ax.plot(c[:, 0], c[:, 1], lw=1.5, color=BLUE, alpha=0.7,
+            label="XGBoost, smoothed (LOWESS)" if j == 0 else None)
+hx = ax.twinx()                                    # histogram of the predictions along the bottom
+cnt, _, _ = hx.hist(P.ravel(), bins=40, range=(0, top), color=POINT, alpha=0.5)
+hx.set_ylim(0, cnt.max() * 5)                      # bars fill the bottom fifth of the panel
+hx.set_axis_off()
+ax.text(0.97, 0.25, f"intercept {fmt('calibration intercept', 2)}\nslope {fmt('calibration slope', 2)}",
+        transform=ax.transAxes, ha="right", fontsize=9, color=TEXT)
 ax.set(title="Calibration", xlabel="predicted risk", ylabel="observed failure rate", xlim=(0, top), ylim=(0, top))
 ax.legend(loc="upper left", fontsize=9)
-fig.suptitle(f"Out-of-fold performance, {len(yt)} extubations ({yt.sum()} failures), "
-             "averaged over 3 repeats of 5-fold nested CV", fontsize=11, color=TEXT2, y=1.02)
+fig.suptitle(f"Out-of-fold performance, {len(yt)} extubations ({yt.sum()} failures), one line per repeat "
+             "of 5-fold nested CV; mean over repeats (95% bootstrap CI)", fontsize=11, color=TEXT2, y=1.02)
 save(fig, "fig1_performance.png")
 
-# fig 2: grouped SHAP importance per repeat
+#  fig 2: grouped SHAP importance per repeat
 print("Figure 2: SHAP importance per clinical variable")
 imp = pd.DataFrame({f"repeat_{r}": grouped(g).abs().mean() for r, g in shap_all.groupby("repeat")})
 imp["mean"] = imp.mean(axis=1)
@@ -195,7 +245,7 @@ ax.text(0, -0.16, "(n) = number of features summed into the variable (last, mean
         transform=ax.transAxes, fontsize=8.5, color=TEXT2)
 save(fig, "fig2_shap_importance.png")
 
-# fig 3: beeswarm of the top 15 individual features
+#  fig 3: beeswarm of the top 15 individual features
 print("Figure 3: SHAP beeswarm")
 r0 = shap_all["repeat"].min()
 s0 = shap_all[shap_all["repeat"] == r0].set_index("person_id")
@@ -227,7 +277,7 @@ cb.outline.set_visible(False)
 save(fig, "fig3_shap_beeswarm.png")
 
 
-# fig 4: SHAP dependence + ALE for guideline variables
+#  fig 4: SHAP dependence + ALE for guideline variables
 def ale(model, Xte, f, edges):
     """Accumulated local effect of feature f (log-odds) on the bin edges, from the held-out patients."""
     Xo = Xte[Xte[f].notna()]
@@ -290,7 +340,7 @@ fig.tight_layout()
 save(fig, "fig4_dependence_ale.png")
 pd.DataFrame(ale_rows).to_csv(f"{FIG_DIR}/interp_ale.csv", index=False)
 
-# fig 5: grouped permutation importance (held-out)
+#  fig 5: grouped permutation importance (held-out)
 print("Figure 5: permutation importance (a few minutes)")
 rows = []
 for r, k, m, te in models:
@@ -324,7 +374,7 @@ common = imp.index.intersection(perm_sum.index)
 rho = spearmanr(imp.loc[common, "mean"], perm_sum.loc[common, "mean"])[0]
 
 
-# fig 6: two example patients (waterfall)
+#  fig 6: two example patients (waterfall)
 def waterfall(ax, pid, name):
     contrib = grouped(s0.loc[[pid]]).iloc[0]
     order_ = contrib.abs().sort_values(ascending=False).index
@@ -370,8 +420,9 @@ fig.tight_layout()
 save(fig, "fig6_waterfall.png")
 pd.DataFrame(ex).to_csv(f"{FIG_DIR}/interp_examples.csv", index=False)
 
-# summary
-print(f"\nAUROC {auc:.3f} ({auc_ci[0]:.3f}-{auc_ci[1]:.3f}) | AUPRC {ap:.3f} ({ap_ci[0]:.3f}-{ap_ci[1]:.3f})")
+#  summary
+print("\nPerformance: mean over repeats (95% CI, patient bootstrap)")
+print(perf.round(3).to_string())
 print(f"Agreement between SHAP and permutation importance rankings (Spearman): {rho:.2f}")
 print("Top 10 by permutation importance (AUROC drop):")
 print(perm_sum.head(10).round(4).to_string())

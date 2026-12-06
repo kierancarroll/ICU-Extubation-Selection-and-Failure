@@ -205,21 +205,20 @@ for name, m in metrics: #compute each metric
     rng = np.random.default_rng(SEED)
     boot = []
     # Compute bootstrap CI for the three metrics to see how much the avg test set score would vary if choose a different test set of same size from this population
-    for _ in range(1000):
+    for _ in range(2000):
         i = rng.integers(0, len(yt), len(yt)) #select length y_true patients with replacement
         if yt[i].min() != yt[i].max(): # need both classes for AUROC (else undefined)
-            boot.append(m(yt[i], oof["p_mean"].to_numpy()[i])) #compute metric for selected patients and add
+            boot.append(np.mean([m(yt[i], oof[c].to_numpy()[i]) for c in rep_cols])) #compute metric for selected patients and average over repeats
     lo, hi = np.percentile(boot, [2.5, 97.5]) #percentiles
-    print(f"{name}: per repeat {', '.join(f'{v:.3f}' for v in per_rep)} "
-          f"(mean {np.mean(per_rep):.3f}, sd {np.std(per_rep):.3f}) | "
-          f"averaged predictions {m(yt, oof['p_mean']):.3f} (95% CI {lo:.3f}-{hi:.3f})")
+    print(f"  {name}: per repeat {', '.join(f'{v:.3f}' for v in per_rep)} "
+          f"| mean {np.mean(per_rep):.3f} (95% CI {lo:.3f}-{hi:.3f}, sd over repeats {np.std(per_rep):.3f})")
 print(f"no-skill: AUPRC {yt.mean():.3f}, Brier {yt.mean() * (1 - yt.mean()):.3f}")
 
 # first look at SHAP + its stability
 feat_cols = list(X.columns) #list all the feature column names (same name if shap values table)
 
 # group the 5 summaries of one variable (pco2_last, pco2_mean_6h etc.) into one clinical variable to get overal importance (shap val) of each feature
-var = {c: re.sub(r"_(last|mean_6h|min_24h|max_24h|slope_24h)$", "", c) for c in feat_cols} # remove suffixes
+var = {c: re.sub(r"_(last|mean_6h|min_24h|max_24h|slope_24h|n_24h)$", "", c) for c in feat_cols} # remove suffixes
 #select only the shap values (have feature names), transpose to get features as rows for groupby, then groupby looking up each row label into its group (clinical variable), 
 # then sum those rows per group (SHAP values are additive) and transpose back to get patients as rows
 per_patient_group = shap_all[feat_cols].T.groupby(var).sum().T.abs()
