@@ -21,8 +21,8 @@ RESULTS.mkdir(exist_ok=True)
 
 DEVICE = "cuda"
 N_FOLDS = 5
-FIXED_PARAMS = {"objective": "binary:logistic", "eval_metric": "aucpr",
-                "tree_method": "hist", "device": DEVICE, "seed": SEED}
+FIXED_PARAMS = {"objective": "binary:logistic", "eval_metric": "aucpr", "tree_method": "hist", "device": DEVICE, "seed": SEED}
+N_TRIALS = 50
 
 # load data; expects the data set already to be downloaded; run prepare_clinician_data.py and make_clinician_split.py first
 features = pd.read_parquet(DATA / "clinician_features.parquet")
@@ -82,7 +82,7 @@ train_folds = train_rows["fold"].to_numpy()
 # build the final train matrix (80% instead of 64% of data) for the final model training
 train_matrix = xgb.DMatrix(train_rows[feature_columns], enable_categorical=True)
 # same for testing
-test_matrix = xgb.DMatrix(test_rows[feature_columns], enable_categorical=True)
+#test_matrix = xgb.DMatrix(test_rows[feature_columns], enable_categorical=True)
 
 # for the patient-level bootstrap: which rows belong to which test patient
 rows_per_patient = test_rows.groupby("person_id").indices      # {person_id: array of row positions}
@@ -177,15 +177,26 @@ def objective(trial):
 study = optuna.create_study(direction="maximize",
                             sampler=optuna.samplers.TPESampler(seed=SEED),
                             pruner=optuna.pruners.MedianPruner(n_warmup_steps=2))
-study.optimize(objective, n_trials=50, show_progress_bar=True)
+study.optimize(objective, n_trials=N_TRIALS, show_progress_bar=True)
 
 best_trial = study.best_trial
 print(f"best CV AUPRC: {best_trial.value:.3f} (SD {best_trial.user_attrs['auprc_sd']:.3f}), "
       f"trees: {best_trial.user_attrs['n_trees']}")
 print(best_trial.params)        # {'learning_rate': 0, 'max_depth': 0, 'min_child_weight': 0, 'subsample': 0 , 'colsample_bytree': 0, 'reg_lambda': 0, 'reg_alpha': 0}
 
-results = {"params": best_trial.params, "cv_auprc": best_trial.value,
-           "auprc_sd": best_trial.user_attrs["auprc_sd"], "n_trees_4h": best_trial.user_attrs["n_trees"]}
+results = {
+    "feature_set": FEATURE_SET,
+    "n_features": len(feature_columns),
+    "train_patients": int(train_rows["person_id"].nunique()), "train_rows": len(train_rows),
+    "n_trials": len(study.trials),
+    "params": best_trial.params,
+    "tuning_cv_auprc_4h": best_trial.value,
+    "tuning_auprc_sd_4h": best_trial.user_attrs["auprc_sd"],
+    "n_trees_4h": best_trial.user_attrs["n_trees"]
+}
+
+# write the actual features columns to the dic/json so we can load them in the evaluation script
+results["feature_columns"] = feature_columns
 
 with open(RESULTS / "best_params_clinician.json", "w") as file:
     json.dump(results, file, indent=2)
@@ -207,13 +218,16 @@ for label_column in ["label_2h", "label_4h", "label_6h", "label_8h"]:
     final_model = xgb.train({**FIXED_PARAMS, **best_trial.params}, train_matrix, num_boost_round=n_trees)
 
     # Third, we test on the held out test set (20% of total data)
-    # ! TBD
+    # ! TBD: testing & bootstrapping
+    # json input glatt ziehen
+    # dann: über Nacht: training
+    # morgen: evaluation_script & doc
 
-    results[label_column] = {"threshold": float(threshold), "n_trees": n_trees, "cv_auprc": mean_auprc}
+    results[label_column] = {"threshold": float(threshold),
+                             "n_trees": n_trees,
+                             "cv_auprc": mean_auprc
+                             }
     with open(RESULTS / "best_params_clinician.json", "w") as file:
         json.dump(results, file, indent=2)
-
-prediction_columns = ["person_id", "episode_id", "pred_dt",
-                      "label_2h", "label_4h", "label_6h", "label_8h",
-                      "prediction_label_2h", "prediction_label_4h", "prediction_label_6h", "prediction_label_8h"]
-test_rows[prediction_columns].to_parquet(RESULTS / "test_predictions.parquet", index=False)
+        
+    final_model.save_model(RESULTS / f"xgb_clinician_{label_column}.json")
