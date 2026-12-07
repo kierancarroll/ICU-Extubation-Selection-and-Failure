@@ -4,6 +4,8 @@ data_raw/
 nested_cv/
 results/
 results_all/
+results_physiology/
+results_list/
 figures/
 
 *.parquet
@@ -20,4 +22,6 @@ venv/
 **/nested_cv*/
 **/figures*/
 **/results_all*/
+**/results_physiology*/
+**/results_list*/
 **/*.csv/

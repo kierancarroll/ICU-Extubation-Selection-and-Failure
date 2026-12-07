@@ -15,7 +15,7 @@ import pandas as pd
 SEED = 42
 REPO = Path("/local/data/ipv577/projects/ICU-Extubation-Selection-and-Failure")
 DATA = REPO / "data"
-FEATURE_SET = "all"   # "all" = every column, "list" = shared feature_list.py (same variables as the failure model)
+FEATURE_SET = "list"   # "all" = every column, "list" = shared feature_list.py (same variables as the failure model)
 RESULTS = REPO / "xgb_timing_prediction" / f"results_{FEATURE_SET}"
 RESULTS.mkdir(exist_ok=True)
 
@@ -58,7 +58,6 @@ for column_name in features.columns:
     if column_name not in NON_FEATURE_COLUMNS:
         feature_columns.append(column_name)
 
-# in the default set up not used
 if FEATURE_SET == "list":
     feature_columns, missing = select_columns(feature_columns)
     if missing:

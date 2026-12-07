@@ -45,6 +45,31 @@ FEATURES = [
 
 EXCLUDE_SUFFIXES = ["_slope_24h", "_n_24h"]   # no slopes, no measurement counts
 
+# clinician actions: ventilator settings chosen by the clinician
+SETTINGS_FEATURES = [
+    "fio2_set", "fio2_meas",        # measured FiO2 = delivered setting
+    "peep_set", "ps_set", "rr_set",
+    "vent_controlled_last",
+]
+
+# clinician actions: drugs and nursing interventions
+TREATMENT_FEATURES = [
+    "norepi_6h", "inotrope_6h",
+    "propofol_6h", "midazolam_6h", "opioid_6h", "lorazepam_24h", "clonidine_24h", "haloperidol_24h",
+    "furosemide_24h", "dexamethasone_24h", "other_steroid_24h",
+    "hours_since_sedation", "sedation_days",
+    "suction_24h", "saline_instill_24h",
+]
+
+# measurement process: every column ending in "_since_last" (how recently something was measured); see cv_timing_prediction_physiology_features.py
+
+# mixed: patient effort, but strongly shaped by the ventilator mode and settings (group decision)
+MIXED_FEATURES = [
+    "rr_total", "vt_exp", "mv_exp", "mv_spont",
+    "p_peak", "p_mean", "compliance",
+    "rsbi_mean_6h", "vt_per_pbw_mean_6h",
+    "pf_ratio_last", "sf_ratio_last",   # FiO2 setting in the denominator
+]
 
 def select_columns(columns):
     """Return (columns that belong to FEATURES minus EXCLUDE_SUFFIXES, FEATURES names that matched no column)."""
