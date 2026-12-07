@@ -3,11 +3,13 @@ data/
 data_raw/
 nested_cv/
 results/
+results_all/
 figures/
 
 *.parquet
 *.csv
 *.json
+*.ipynb
 Extubation_group5_projectplan.pdf
 TRIPOD-Abstract_AI_Paper.pdf
 
@@ -17,4 +19,5 @@ venv/
 
 **/nested_cv*/
 **/figures*/
+**/results_all*/
 **/*.csv/
