@@ -31,7 +31,7 @@ cat = q("failure_feat_cat") # extubation x catergorical variable: last value of 
 extra = q("failure_feat_extra") # one row per extubation: extra features like diagnoses, medication, observations, APACHE, sedation days
 
 # convert long to wide: one column per variable x numerical statistic
-stats = ["last_val", "mean_6h", "min_24h", "max_24h", "slope_24h"]
+stats = ["last_val", "mean_6h", "min_24h", "max_24h", "slope_24h", "n_24h"]
 # pivot makes the index (episode = extubation here) each a row, where columns="feature", values=stats makes each feature a column, each with 5 statistics
 # thus the result has two levels of column names: first the statistic and then the variable
 num_w = num.pivot(index="episode_id", columns="feature", values=stats) #cell becomes NaN if row had no measurement of a variable

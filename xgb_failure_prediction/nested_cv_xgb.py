@@ -61,7 +61,7 @@ df = pd.read_parquet(DATA / "failure_features.parquet")
 
 folds = pd.read_csv(DATA / "nested_folds.csv")
 
-
+df = df.drop(columns=["died_without_reintubation"], errors="ignore")
 outer_cols = sorted(c for c in folds.columns if c.startswith("outer_r")) # sort column names
 #merge on a shared column, left means keep every row of df even if patient not present in split (then use NaN values for split and fold column)
 df = df.merge(folds, on="person_id", how="left", validate="one_to_one")  #validate = one_to_one checks that each patient occurs at most once in each table
@@ -87,6 +87,7 @@ print(f"feature set '{args.features}': {X.shape[1]} columns, {len(X)} patients")
 # hist specifies to group each feature into at most 256 bins instead of trying each possible split for each feature, reduces compute and approx same results
 FIXED = {"objective": "binary:logistic", "eval_metric": "logloss", "tree_method": "hist"}
 
+print(f"num failures{df["failure"].sum()}")
 
 def dm(X, y=None):
     '''Converts Pandas table into XGBoosts own data format.
@@ -105,7 +106,7 @@ def tune(X_tr, y_tr, seed):
         # trial.suggest_float makes Optuna search the paramaters between the bounds. 
         # use log=True when ratio between values matter, where uniform sampling would sample the region where impact is smallest too much
         params = {
-            **FIXED,
+            **FIXED, "seed": seed,
             "learning_rate":    trial.suggest_float("learning_rate", 0.01, 0.2, log=True), #how much each tree adds to the log-odds: lr x w
             "max_depth":        trial.suggest_int("max_depth", 2, 6), # max path length (feature interactions) in a tree
             "min_child_weight": trial.suggest_float("min_child_weight", 1, 20, log=True), #min weight (approx patients) per leaf
@@ -163,7 +164,6 @@ for col in outer_cols:
         best = tune(X.loc[tr], y.loc[tr], seed)
         # train final model once more on whole training set with best params
         model = xgb.train({**FIXED, "seed": seed, **best.params}, dm(X.loc[tr], y.loc[tr]), num_boost_round=best.user_attrs["n_rounds"])
-        model.save_model("xgb_failure_best_model.json")
 
         d_te = dm(X.loc[te]) 
         p = model.predict(d_te) #predictions on this test set
@@ -205,21 +205,20 @@ for name, m in metrics: #compute each metric
     rng = np.random.default_rng(SEED)
     boot = []
     # Compute bootstrap CI for the three metrics to see how much the avg test set score would vary if choose a different test set of same size from this population
-    for _ in range(1000):
+    for _ in range(2000):
         i = rng.integers(0, len(yt), len(yt)) #select length y_true patients with replacement
         if yt[i].min() != yt[i].max(): # need both classes for AUROC (else undefined)
-            boot.append(m(yt[i], oof["p_mean"].to_numpy()[i])) #compute metric for selected patients and add
+            boot.append(np.mean([m(yt[i], oof[c].to_numpy()[i]) for c in rep_cols])) #compute metric for selected patients and average over repeats
     lo, hi = np.percentile(boot, [2.5, 97.5]) #percentiles
-    print(f"{name}: per repeat {', '.join(f'{v:.3f}' for v in per_rep)} "
-          f"(mean {np.mean(per_rep):.3f}, sd {np.std(per_rep):.3f}) | "
-          f"averaged predictions {m(yt, oof['p_mean']):.3f} (95% CI {lo:.3f}-{hi:.3f})")
+    print(f"  {name}: per repeat {', '.join(f'{v:.3f}' for v in per_rep)} "
+          f"| mean {np.mean(per_rep):.3f} (95% CI {lo:.3f}-{hi:.3f}, sd over repeats {np.std(per_rep):.3f})")
 print(f"no-skill: AUPRC {yt.mean():.3f}, Brier {yt.mean() * (1 - yt.mean()):.3f}")
 
 # first look at SHAP + its stability
 feat_cols = list(X.columns) #list all the feature column names (same name if shap values table)
 
 # group the 5 summaries of one variable (pco2_last, pco2_mean_6h etc.) into one clinical variable to get overal importance (shap val) of each feature
-var = {c: re.sub(r"_(last|mean_6h|min_24h|max_24h|slope_24h)$", "", c) for c in feat_cols} # remove suffixes
+var = {c: re.sub(r"_(last|mean_6h|min_24h|max_24h|slope_24h|n_24h)$", "", c) for c in feat_cols} # remove suffixes
 #select only the shap values (have feature names), transpose to get features as rows for groupby, then groupby looking up each row label into its group (clinical variable), 
 # then sum those rows per group (SHAP values are additive) and transpose back to get patients as rows
 per_patient_group = shap_all[feat_cols].T.groupby(var).sum().T.abs()
