@@ -61,7 +61,7 @@ df = pd.read_parquet(DATA / "failure_features.parquet")
 
 folds = pd.read_csv(DATA / "nested_folds.csv")
 
-
+df = df.drop(columns=["died_without_reintubation"], errors="ignore")
 outer_cols = sorted(c for c in folds.columns if c.startswith("outer_r")) # sort column names
 #merge on a shared column, left means keep every row of df even if patient not present in split (then use NaN values for split and fold column)
 df = df.merge(folds, on="person_id", how="left", validate="one_to_one")  #validate = one_to_one checks that each patient occurs at most once in each table
@@ -87,6 +87,7 @@ print(f"feature set '{args.features}': {X.shape[1]} columns, {len(X)} patients")
 # hist specifies to group each feature into at most 256 bins instead of trying each possible split for each feature, reduces compute and approx same results
 FIXED = {"objective": "binary:logistic", "eval_metric": "logloss", "tree_method": "hist"}
 
+print(f"num failures{df["failure"].sum()}")
 
 def dm(X, y=None):
     '''Converts Pandas table into XGBoosts own data format.
@@ -105,7 +106,7 @@ def tune(X_tr, y_tr, seed):
         # trial.suggest_float makes Optuna search the paramaters between the bounds. 
         # use log=True when ratio between values matter, where uniform sampling would sample the region where impact is smallest too much
         params = {
-            **FIXED,
+            **FIXED, "seed": seed,
             "learning_rate":    trial.suggest_float("learning_rate", 0.01, 0.2, log=True), #how much each tree adds to the log-odds: lr x w
             "max_depth":        trial.suggest_int("max_depth", 2, 6), # max path length (feature interactions) in a tree
             "min_child_weight": trial.suggest_float("min_child_weight", 1, 20, log=True), #min weight (approx patients) per leaf
@@ -163,7 +164,6 @@ for col in outer_cols:
         best = tune(X.loc[tr], y.loc[tr], seed)
         # train final model once more on whole training set with best params
         model = xgb.train({**FIXED, "seed": seed, **best.params}, dm(X.loc[tr], y.loc[tr]), num_boost_round=best.user_attrs["n_rounds"])
-        model.save_model("xgb_failure_best_model.json")
 
         d_te = dm(X.loc[te]) 
         p = model.predict(d_te) #predictions on this test set

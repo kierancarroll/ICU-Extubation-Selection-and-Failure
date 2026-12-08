@@ -13,7 +13,7 @@ and writes presentation-ready figures to figures_list/ (or figures_all/)
   fig5_permutation.png    permutation importance per clinical variable on held-out folds (AUROC drop)
   fig6_waterfall.png      two example patients: what drove their prediction and the numbers behind them as figures/interp_*.csv.
 
-Run: python interpret_failure_model.py --features list (or all)
+Run: python xgb_failure_prediction/interpret_failure_model.py --features list (or all)
 """
 import argparse
 import os
@@ -42,7 +42,7 @@ args = ap.parse_args()
 HERE = Path(__file__).resolve().parent     # xgb_failure_prediction/
 DATA = HERE.parent / "data"                # repo/data (made by data_prep/)
 OUT_DIR, FIG_DIR = HERE / f"nested_cv_{args.features}", HERE / f"figures_{args.features}"
-sys.path.insert(0, str(HERE.parent / "data_prep"))   # folder with feature_list.py, so Python can find it
+sys.path.insert(0, str(HERE.parent / "data_preparation"))   # folder with feature_list.py, so Python can find it
 from feature_list import select_columns    # noqa: E402  (import after the path is set)
 ID_COLS = ["person_id", "visit_occurrence_id", "episode_id", "intubation_dt", "extubation_dt",
            "feature_cutoff_dt", "split", "fold", "failure"]
@@ -177,6 +177,17 @@ METRICS = {"AUROC": roc_auc_score, "AUPRC": average_precision_score, "Brier": br
 perf = pd.DataFrame([dict(zip(["metric", "mean", "ci_low", "ci_high"], (name, *boot_ci(f, yt, P))))
                      for name, f in METRICS.items()]).set_index("metric")
 perf.to_csv(f"{FIG_DIR}/interp_performance.csv")
+
+# subgroup analysis: AUROC & AUPRC by sex, same bootstrap as the main results
+sex = df.set_index("person_id").loc[oof["person_id"], "is_male"].to_numpy()
+for name, mask in [("women", sex == 0), ("men", sex == 1)]:
+    m_auroc, lo_auroc, hi_auroc = boot_ci(roc_auc_score, yt[mask], P[mask])
+    m_auprc, lo_auprc, hi_auprc = boot_ci(average_precision_score, yt[mask], P[mask])
+    print(f"AUROC {name}: {m_auroc:.3f} ({lo_auroc:.3f} to {hi_auroc:.3f}), AUPRC {name}: {m_auprc:.3f} ({lo_auprc:.3f} to {hi_auprc:.3f}),"
+           f"n={mask.sum()}, {yt[mask].sum()} failures")
+# stability of individual predictions: spread of each patient's 3 out-of-fold predictions (3 models)
+spread = P.max(axis=1) - P.min(axis=1)
+print(f"spread across repeats: median {np.median(spread):.3f}, 95th percentile {np.quantile(spread, 0.95):.3f}")
 
 
 def fmt(name, d=3):                                # e.g. "0.612 (0.585 to 0.640)"

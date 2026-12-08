@@ -30,18 +30,19 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--features", choices=["list", "all"], default="list")
 args = ap.parse_args()
 
-HERE = Path(__file__).resolve().parent     # xgb_failure_prediction/
+#Same training procedure as in nested_cv_xgb.py
+HERE = Path(__file__).resolve().parent  # xgb_failure_prediction/
 DATA = HERE.parent / "data"
 OUT_DIR = HERE / f"final_model_{args.features}"
-sys.path.insert(0, str(HERE.parent / "data_prep"))
-from feature_list import select_columns    # noqa: E402
+sys.path.insert(0, str(HERE.parent / "data_preparation"))
+from feature_list import select_columns 
 ID_COLS = ["person_id", "visit_occurrence_id", "episode_id", "intubation_dt", "extubation_dt",
            "feature_cutoff_dt", "split", "fold", "failure"]
 FIXED = {"objective": "binary:logistic", "eval_metric": "logloss", "tree_method": "hist"}
 optuna.logging.set_verbosity(optuna.logging.WARNING)
 OUT_DIR.mkdir(exist_ok=True)
 
-#  data (exactly as in nested_cv_xgb.py)
+# data loading (exactly as in nested_cv_xgb.py)
 df = pd.read_parquet(DATA / "failure_features.parquet").drop(columns=["died_without_reintubation"], errors="ignore")
 df = df.sort_values("person_id").reset_index(drop=True)
 y = df["failure"].astype(int)
@@ -51,12 +52,10 @@ if args.features == "list":
     X = X[select_columns(X.columns)[0]]
 print(f"feature set '{args.features}': {X.shape[1]} columns, {len(X)} patients")
 
-
 def dm(X, y=None):
     return xgb.DMatrix(X, label=y, enable_categorical=True)
 
-
-#  tuning: identical to tune() in nested_cv_xgb.py
+# tuning: identical to tune() in nested_cv_xgb.py
 def tune(X_tr, y_tr, seed):
     inner = list(StratifiedKFold(N_INNER, shuffle=True, random_state=seed).split(X_tr, y_tr))
 
@@ -91,19 +90,16 @@ def tune(X_tr, y_tr, seed):
     study.optimize(objective, n_trials=N_TRIALS)
     return study.best_trial
 
-
 #  tune + train on all patients, save
 best = tune(X, y, SEED)
-model = xgb.train({**FIXED, "seed": SEED, **best.params}, dm(X, y), num_boost_round=best.user_attrs["n_rounds"])
+model = xgb.train({**FIXED, "seed": SEED, **best.params}, dm(X, y), num_boost_round=best.user_attrs["n_rounds"]) #train final model on all data with best hyperparams
 model.save_model(OUT_DIR / "model.json")
 info = {"features": args.features, "n_patients": len(X), "n_failures": int(y.sum()),
         "inner_cv_auprc": best.value, "n_rounds": best.user_attrs["n_rounds"], **best.params,
         "columns": list(X.columns),
         # categories of each text column, in training order: XGBoost works with their codes (0, 1, 2, ...),
         # so new data must use exactly these categories in this order (see predict.py)
-        "categories": {c: X[c].cat.categories.tolist() for c in X.columns
-                       if isinstance(X[c].dtype, pd.CategoricalDtype)}}
+        "categories": {c: X[c].cat.categories.tolist() for c in X.columns if isinstance(X[c].dtype, pd.CategoricalDtype)}}
 (OUT_DIR / "params.json").write_text(json.dumps(info, indent=2))
-print(f"inner CV AUPRC {best.value:.3f} | n_rounds {info['n_rounds']} | "
-      + ", ".join(f"{k} {v:.3g}" for k, v in best.params.items()))
+print(f"inner CV AUPRC {best.value:.3f} | n_rounds {info['n_rounds']} | " + ", ".join(f"{k} {v:.3g}" for k, v in best.params.items()))
 print(f"saved {OUT_DIR}/model.json and params.json")
