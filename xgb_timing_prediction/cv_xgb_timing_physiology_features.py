@@ -1,3 +1,9 @@
+"""
+Basically the same script as cv_xgb_timing.py but adapted so that we prepate the training data with only physiology features.
+These were not compatible with cv_xgb_timing.py without major re-arranging of the code.
+Runs a seperated Optuna search for the physiology context (again only on window size 4h) and trains a final model for every window_size
+"""
+
 import optuna
 import sys
 import time

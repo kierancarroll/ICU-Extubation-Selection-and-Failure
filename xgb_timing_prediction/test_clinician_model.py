@@ -1,26 +1,34 @@
+"""
+TBD add comment intro
+"""
 import sys
 import numpy as np
 import pandas as pd
 import json
 import xgboost as xgb
 from pathlib import Path
+import argparse
 from sklearn.metrics import average_precision_score, roc_auc_score, brier_score_loss
 
 # ------------------------------------------------
 # 1) settings
 # ------------------------------------------------
-SEED = 42
+ap = argparse.ArgumentParser()
+ap.add_argument("--feature_set", default="all", choices=["all", "list", "physiology"], help="which training run to evaluate")
+ap.add_argument("--seed", type=int, default=42)
+args = ap.parse_args()
+FEATURE_SET = args.feature_set # "all", "list" or "physiology": which training run to evaluate --> CHANGE ACCORDINGLY; update: now via args
+SEED = args.seed
 N_BOOTSTRAP = 1000
 REPO = Path("/local/data/ipv577/projects/ICU-Extubation-Selection-and-Failure")
 DATA = REPO / "data"
-FEATURE_SET = "physiology"     # "all", "list" or "physiology": which training run to evaluate --> CHANGE ACCORDINGLY
+
 RESULTS = REPO / "xgb_timing_prediction" / f"results_{FEATURE_SET}"
-TRAIN_RESULTS_FILE = RESULTS / "best_params_clinician.json"          # adapt to the name your training run wrote
+TRAIN_RESULTS_FILE = RESULTS / "best_params_clinician.json"
 MODEL_FILE_PATTERN = "xgb_clinician_{label_column}.json"              
 LABEL_COLUMNS = ["label_2h", "label_4h", "label_6h", "label_8h"]
 NON_FEATURE_COLUMNS = ["person_id", "episode_id", "pred_dt",
                        "label_2h", "label_4h", "label_6h", "label_8h", "split", "fold"]
-
 
 # ------------------------------------------------
 # 2) load data exactly as in trainign
@@ -135,6 +143,24 @@ for label_column in LABEL_COLUMNS:
     print(f"{label_column}: AUROC {point['auroc']:.3f} | AUPRC {point['auprc']:.3f} "
           f"(baseline {prevalence:.4f}, lift {point['auprc'] / prevalence:.1f}x) | "
           f"recall {point['recall']:.2f}, precision {point['precision']:.3f} at threshold {threshold:.4f}")
+
+
+    # ------------------------------------------------
+    # 3.5) Compute SHAP values for analysis in  interpret_clinician_model.py
+    # ------------------------------------------------
+    # TreeSHAP: one row per test row, one column per feature, last column = base value (log-odds)
+    contributions = model.predict(test_matrix, pred_contribs=True)
+    shap_table = pd.DataFrame(contributions[:, :-1], columns=feature_columns)
+    shap_table.insert(0, "shap_base", contributions[:, -1])
+    shap_table.insert(0, "pred_dt", test_rows["pred_dt"].to_numpy())
+    shap_table.insert(0, "person_id", test_rows["person_id"].to_numpy())
+
+    # check: base value + sum of all SHAP values = model output in log-odds
+    margin = model.predict(test_matrix, output_margin=True)
+    largest_gap = np.abs(contributions.sum(axis=1) - margin).max()
+    print(f"{label_column}: SHAP additivity check, largest gap {largest_gap:.1e}")   # should be ~1e-5
+
+    shap_table.to_parquet(RESULTS / f"shap_{label_column}.parquet", index=False)   # patient rows. .parquet safes it from being commited due to gitignore
 
 # ------------------------------------------------
 # 4) save
