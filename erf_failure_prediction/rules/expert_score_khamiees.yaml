@@ -1,0 +1,20 @@
+# Final pre-specified analysis: the Khamiees score as ONE linear expert term.
+#
+# Khamiees M et al. Predictors of extubation outcome in patients who have successfully
+# completed a spontaneous breathing trial. Chest 2001;120:1262-70. doi:10.1378/chest.120.4.1262
+#   1 point  weak cough (grade 0-2)            -> Hoestprikkel Geen or Matig
+#   1 point  moderate-to-abundant secretions   -> Hoeveelheid Sputum Ruim or Veel
+#   1 point  hemoglobin <= 10 g/dL             -> hemoglobin_last <= 6.2 mmol/L
+#   score 0-3, higher = more likely to fail. A missing component counts as 0 points.
+#
+# Fixed BEFORE running. Two analyses:
+#   A  python train_failure_erf.py --rules rules/expert_score_khamiees.yaml --out results/erf_khamiees_v3
+#   B  python train_failure_erf.py --rules rules/expert_score_khamiees.yaml --expert-only --out results/khamiees_only_v3
+# The score is NOT winsorised (discrete). rules.csv column odds_ratio_per_unit = OR per score point.
+
+rules:
+  - name: khamiees_score
+    feature: 1 * (cough_reflex_last in ["Geen", "Matig"]) + 1 * (secretion_amount_last in ["Ruim", "Veel"]) + 1 * (hemoglobin_last <= 6.2)
+    penalty: confirmatory
+    direction: "+"
+    source: "Khamiees 2001: cough strength, secretions and hemoglobin (0-3 points)"
