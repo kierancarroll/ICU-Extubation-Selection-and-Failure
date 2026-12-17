@@ -1,0 +1,102 @@
+# Same rules as expert_rules_failure.yaml, but every rule confirmatory (always kept in the model).
+# Expert rules: risk factors for extubation FAILURE (reintubation after a planned
+# extubation), taken from the literature BEFORE looking at model results.
+# Columns: failure_features.parquet. A comparison with a missing value is False.
+# Use:  python train_failure_erf.py --rules rules/expert_rules_failure.yaml --out results/erf_failure
+#
+# Sources
+#   Thille 2011  Thille AW et al. Outcomes of extubation failure in medical ICU patients.
+#                Crit Care Med 2011;39:2612-8. doi:10.1097/CCM.0b013e3182282a5a
+#   Thille 2016+ Thille AW et al. Crit Care 2016;20:48 and JAMA 2019 (HFNO+NIV trial):
+#                high-risk = age > 65 OR underlying chronic cardiac or respiratory disease;
+#                Crit Care 2020;24:86 adds: intubated > 7 days.
+#   Frutos 2006  Frutos-Vivar F et al. Risk factors for extubation failure in patients following
+#                a successful SBT. Chest 2006;130:1664-71. doi:10.1378/chest.130.6.1664
+#   Khamiees 2001 Khamiees M et al. Predictors of extubation outcome in patients who have
+#                successfully completed an SBT. Chest 2001;120:1262-70. doi:10.1378/chest.120.4.1262
+#   Salam 2004   Salam A et al. Neurologic status, cough, secretions and extubation outcomes.
+#                Intensive Care Med 2004;30:1334-9.
+#
+# Adaptation notes (write these in your methods):
+#   - Diagnoses are admission diagnoses (dx_*), an approximation of "underlying chronic disease"
+#     and of "reason for mechanical ventilation".
+#   - RSBI is measured ON the ventilator before extubation (rsbi_mean_6h), not during an SBT.
+#   - Hemoglobin is in mmol/L: 10 g/dL = 6.2 mmol/L.
+
+rules:
+  # ---- patient-level high-risk criteria (Thille) -----------------------------------------
+  - name: age_over_65
+    condition: age > 65
+    penalty: confirmatory
+    direction: "+"
+    source: "Thille 2011; Thille 2016/2019 high-risk criterion (age > 65)"
+
+  - name: chronic_cardiac_or_respiratory
+    condition: (dx_heart_failure == 1) or (dx_copd_asthma == 1)
+    penalty: confirmatory
+    direction: "+"
+    source: "Thille 2011; Thille 2016/2019: underlying chronic cardiac or respiratory disease (approximated by admission diagnoses)"
+
+  - name: age65_and_cardiorespiratory
+    condition: (age > 65) and ((dx_heart_failure == 1) or (dx_copd_asthma == 1))
+    penalty: confirmatory
+    direction: "+"
+    source: "Thille 2011: failure 34% in patients > 65 y with chronic cardiac/respiratory disease vs 9% in others"
+
+  - name: ventilated_over_7_days
+    condition: hours_on_vent > 168
+    penalty: confirmatory
+    direction: "+"
+    source: "Thille 2020 (Crit Care 24:86): high-risk criterion, intubated > 7 days"
+
+  # ---- Frutos-Vivar 2006 -----------------------------------------------------------------
+  - name: pneumonia_reason_for_ventilation
+    condition: dx_pneumonia == 1
+    penalty: confirmatory
+    direction: "+"
+    source: "Frutos-Vivar 2006: pneumonia as reason for MV, OR 1.77 (admission diagnosis used as proxy)"
+
+  - name: rsbi_over_57
+    condition: rsbi_mean_6h > 57
+    penalty: confirmatory
+    direction: "+"
+    source: "Frutos-Vivar 2006: RSBI > 57 breaths/L/min defines higher-risk group (measured on ventilator here, not during SBT)"
+
+  # ---- airway competence (Khamiees 2001, Salam 2004) ------------------------------------------
+  - name: hemoglobin_10gdl_or_lower
+    condition: hemoglobin_last <= 6.2
+    penalty: confirmatory
+    direction: "+"
+    source: "Khamiees 2001: Hb <= 10 g/dL (= 6.2 mmol/L) associated with unsuccessful extubation"
+
+  - name: not_following_commands
+    condition: gcs_motor_last < 6
+    penalty: confirmatory
+    direction: "+"
+    source: "Salam 2004: inability to follow simple commands; approximated by GCS motor < 6 (does not obey commands)"
+
+  # ---- airway competence (Khamiees 2001) --------------------------------------------------
+  # Charted values (observation table), ordered from low to high:
+  #   Hoestprikkel        Geen < Matig < Redelijk < Goed   (Productief / Prikkelhoest / Niet prod.
+  #                       describe the TYPE of cough, not its strength -> not counted as weak)
+  #   Hoeveelheid Sputum  Geen < Gering < Normaal < Ruim < Veel
+  # Mapping to Khamiees (fixed BEFORE looking at results):
+  #   weak cough (grade 0-2)            = Geen or Matig
+  #   moderate-to-abundant secretions   = Ruim or Veel
+  - name: weak_cough
+    condition: cough_reflex_last in ["Geen", "Matig"]
+    penalty: confirmatory
+    direction: "+"
+    source: "Khamiees 2001: weak cough (grade 0-2) RR 4.0; Hoestprikkel Geen/Matig"
+
+  - name: moderate_to_abundant_secretions
+    condition: secretion_amount_last in ["Ruim", "Veel"]
+    penalty: confirmatory
+    direction: "+"
+    source: "Khamiees 2001: moderate-to-abundant secretions RR 8.7; Hoeveelheid Sputum Ruim/Veel"
+
+  - name: weak_cough_and_secretions
+    condition: (cough_reflex_last in ["Geen", "Matig"]) and (secretion_amount_last in ["Ruim", "Veel"])
+    penalty: confirmatory
+    direction: "+"
+    source: "Khamiees 2001: weak cough and secretions act synergistically (RR 31.9)"
