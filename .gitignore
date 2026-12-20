@@ -4,7 +4,12 @@ data_raw/
 nested_cv/
 results/
 figures/
-
+xgb_timing_prediction/results_all/*
+xgb_timing_prediction/results_list/*
+xgb_timing_prediction/results_physiology/*
+xgb_timing_prediction/results_all
+xgb_timing_prediction/results_list
+xgb_timing_prediction/results_physiology
 *.parquet
 *.csv
 *.json
